@@ -175,6 +175,52 @@ describe("reconcilePage", () => {
 		});
 	});
 
+	it("creates a table with its rows inline instead of appending them", async () => {
+		(requestUrl as jest.Mock).mockImplementation((request) => {
+			if (request.method === "GET") {
+				return Promise.resolve({
+					status: 200,
+					json: { results: [], has_more: false },
+				});
+			}
+			return Promise.resolve({
+				status: 200,
+				json: { results: [{ id: "table-id", type: "table" }] },
+			});
+		});
+
+		const row = (content: string) => ({
+			object: "block",
+			type: "table_row",
+			table_row: { cells: [[{ type: "text", text: { content } }]] },
+		});
+
+		const result = await reconcilePage(settings, "page-id", [
+			{
+				object: "block",
+				type: "table",
+				table: {
+					table_width: 1,
+					has_column_header: true,
+					has_row_header: false,
+					children: [row("head"), row("body")],
+				},
+			},
+		]);
+
+		expect(result.error).toBeNull();
+		const appends = (requestUrl as jest.Mock).mock.calls
+			.map(([request]) => request)
+			.filter((request) => request.method === "PATCH");
+		// One request only: Notion rejects a table whose rows arrive separately.
+		expect(appends).toHaveLength(1);
+		const child = JSON.parse(appends[0].body).children[0];
+		expect(child.table.children).toHaveLength(2);
+		expect(child.table.children[0].table_row.cells[0][0].text.content).toBe(
+			"head"
+		);
+	});
+
 	it("preserves a nested file-upload ID while removing a block response ID", async () => {
 		(requestUrl as jest.Mock)
 			.mockResolvedValueOnce({

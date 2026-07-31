@@ -151,6 +151,38 @@ const sanitizeTypedValue = (block: NotionBlock): unknown => {
 	return clean[block.type];
 };
 
+// Notion refuses to create a table unless its table_row children travel in the
+// same request; rows cannot be appended to a table that already exists, so a
+// table cannot use the generic create-then-append-children path in appendOne.
+// Inlining is lossless here because table_row blocks have no children.
+//
+// column_list/column carry the same create-time requirement but are deliberately
+// NOT listed. Their children are arbitrary blocks that may have children of their
+// own, and an inlined subtree is never revisited by appendOne, so every grandchild
+// would be dropped silently. They are also unreachable from Markdown — martian
+// never emits them — and today they fail loudly, which is better than publishing
+// truncated content. Supporting them needs full-depth inlining, bounded by
+// Notion's limit on nesting inside a single create request.
+const INLINE_CHILDREN_TYPES = new Set(["table"]);
+
+const requiresInlineChildren = (block: NotionBlock): boolean =>
+	INLINE_CHILDREN_TYPES.has(block.type);
+
+const sanitizeBlockTree = (block: NotionBlock): NotionBlock => {
+	const clean = sanitizeBlockForCreate(block);
+	if (!requiresInlineChildren(block)) return clean;
+	const typed = clean[block.type];
+	const base =
+		typed && typeof typed === "object" && !Array.isArray(typed)
+			? (typed as Record<string, unknown>)
+			: {};
+	clean[block.type] = {
+		...base,
+		children: getChildren(block).map(sanitizeBlockTree),
+	};
+	return clean;
+};
+
 const normalizeForSignature = (block: NotionBlock): unknown => ({
 	type: block.type,
 	value: sanitizeTypedValue(block),
@@ -335,7 +367,7 @@ const appendOne = async (
 	afterBlockId?: string
 ): Promise<NotionBlock> => {
 	const body: Record<string, unknown> = {
-		children: [sanitizeBlockForCreate(block)],
+		children: [sanitizeBlockTree(block)],
 		position: afterBlockId
 			? { type: "after_block", after_block: { id: afterBlockId } }
 			: { type: "start" },
@@ -348,7 +380,9 @@ const appendOne = async (
 	});
 	const result = (response.json as BlockChildrenResponse).results?.[0];
 	if (!result?.id) throw Error("Notion did not return the inserted block ID");
-	const children = getChildren(block);
+	// Inlined children were created by the request above; appending them again
+	// would duplicate them.
+	const children = requiresInlineChildren(block) ? [] : getChildren(block);
 	let childAnchor: string | undefined;
 	for (const child of children) {
 		const inserted = await appendOne(
