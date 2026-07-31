@@ -151,11 +151,19 @@ const sanitizeTypedValue = (block: NotionBlock): unknown => {
 	return clean[block.type];
 };
 
-// Notion refuses to create these types unless their children travel in the same
-// request: a table must carry its table_row children, and a column_list its
-// columns. There is no way to append those children afterwards, so they cannot
-// use the generic create-then-append-children path in appendOne.
-const INLINE_CHILDREN_TYPES = new Set(["table", "column_list", "column"]);
+// Notion refuses to create a table unless its table_row children travel in the
+// same request; rows cannot be appended to a table that already exists, so a
+// table cannot use the generic create-then-append-children path in appendOne.
+// Inlining is lossless here because table_row blocks have no children.
+//
+// column_list/column carry the same create-time requirement but are deliberately
+// NOT listed. Their children are arbitrary blocks that may have children of their
+// own, and an inlined subtree is never revisited by appendOne, so every grandchild
+// would be dropped silently. They are also unreachable from Markdown — martian
+// never emits them — and today they fail loudly, which is better than publishing
+// truncated content. Supporting them needs full-depth inlining, bounded by
+// Notion's limit on nesting inside a single create request.
+const INLINE_CHILDREN_TYPES = new Set(["table"]);
 
 const requiresInlineChildren = (block: NotionBlock): boolean =>
 	INLINE_CHILDREN_TYPES.has(block.type);
