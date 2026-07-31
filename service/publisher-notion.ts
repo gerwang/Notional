@@ -151,6 +151,30 @@ const sanitizeTypedValue = (block: NotionBlock): unknown => {
 	return clean[block.type];
 };
 
+// Notion refuses to create these types unless their children travel in the same
+// request: a table must carry its table_row children, and a column_list its
+// columns. There is no way to append those children afterwards, so they cannot
+// use the generic create-then-append-children path in appendOne.
+const INLINE_CHILDREN_TYPES = new Set(["table", "column_list", "column"]);
+
+const requiresInlineChildren = (block: NotionBlock): boolean =>
+	INLINE_CHILDREN_TYPES.has(block.type);
+
+const sanitizeBlockTree = (block: NotionBlock): NotionBlock => {
+	const clean = sanitizeBlockForCreate(block);
+	if (!requiresInlineChildren(block)) return clean;
+	const typed = clean[block.type];
+	const base =
+		typed && typeof typed === "object" && !Array.isArray(typed)
+			? (typed as Record<string, unknown>)
+			: {};
+	clean[block.type] = {
+		...base,
+		children: getChildren(block).map(sanitizeBlockTree),
+	};
+	return clean;
+};
+
 const normalizeForSignature = (block: NotionBlock): unknown => ({
 	type: block.type,
 	value: sanitizeTypedValue(block),
@@ -335,7 +359,7 @@ const appendOne = async (
 	afterBlockId?: string
 ): Promise<NotionBlock> => {
 	const body: Record<string, unknown> = {
-		children: [sanitizeBlockForCreate(block)],
+		children: [sanitizeBlockTree(block)],
 		position: afterBlockId
 			? { type: "after_block", after_block: { id: afterBlockId } }
 			: { type: "start" },
@@ -348,7 +372,9 @@ const appendOne = async (
 	});
 	const result = (response.json as BlockChildrenResponse).results?.[0];
 	if (!result?.id) throw Error("Notion did not return the inserted block ID");
-	const children = getChildren(block);
+	// Inlined children were created by the request above; appending them again
+	// would duplicate them.
+	const children = requiresInlineChildren(block) ? [] : getChildren(block);
 	let childAnchor: string | undefined;
 	for (const child of children) {
 		const inserted = await appendOne(
